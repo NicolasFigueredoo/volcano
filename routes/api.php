@@ -80,6 +80,7 @@ Route::middleware(['web', 'auth'])->group(function () {
         Route::get('variantes/{variante}/receta', [AdminController::class, 'varianteConReceta']);
         Route::post('variantes/{variante}/receta', [AdminController::class, 'guardarReceta']);
 
+        Route::get('combos', [ComboController::class, 'todos']);
         Route::post('combos', [ComboController::class, 'store']);
         Route::put('combos/{combo}', [ComboController::class, 'update']);
         Route::delete('combos/{combo}', [ComboController::class, 'destroy']);

@@ -23,6 +23,21 @@ class ComboController extends Controller
         return response()->json($combos);
     }
 
+    // GET /api/admin/combos — también los inactivos, para poder reactivarlos.
+    public function todos(): JsonResponse
+    {
+        $combos = Combo::with(['items.variante.producto'])
+            ->orderByDesc('activo')
+            ->orderBy('orden')
+            ->get()
+            ->map(fn($c) => array_merge($c->toArray(), [
+                'precio_total' => $c->precio_total,
+                'ahorro'       => $c->ahorro,
+            ]));
+
+        return response()->json($combos);
+    }
+
     // POST /api/admin/combos
     public function store(Request $request): JsonResponse
     {

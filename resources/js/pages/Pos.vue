@@ -41,6 +41,7 @@ interface ComboItem {
         costo_calculado: number;
         producto: {
             nombre: string;
+            categoria_id: number;
         };
     };
 }
@@ -151,8 +152,21 @@ function emojiTab(c: Categoria) {
     return EMOJIS.find(([clave]) => nombre.includes(clave))?.[1] ?? '';
 }
 
-// Los combos se muestran dentro de la primera pestaña de la burger.
-const categoriaConCombos = computed(() => tabs.value.find(c => negocioDe(c) === 'burger')?.id ?? null);
+// Cada combo se muestra en la pestaña de sus productos (uno de parrilla, en
+// Parrilla). Si ninguno cae en una pestaña visible, va en la primera.
+const combosDeTab = computed(() => {
+    const visibles = new Set(tabs.value.map(c => c.id));
+
+    return combos.value.filter(combo => {
+        const cats = combo.items
+            .map(i => i.variante?.producto?.categoria_id)
+            .filter(id => id != null && visibles.has(id));
+
+        return cats.length
+            ? cats.includes(categoriaActiva.value as number)
+            : categoriaActiva.value === tabs.value[0]?.id;
+    });
+});
 
 // Lo compartido (envío) no va en la grilla: son botones fijos en el pedido.
 const variantesEnvio = computed(() =>
@@ -657,13 +671,13 @@ async function avanzarEstado(venta: Venta) {
                         </template>
                     </div>
 
-                    <!-- Combos, dentro de la pestaña de la burger -->
-                    <template v-if="combos.length && categoriaActiva === categoriaConCombos">
+                    <!-- Combos de esta pestaña -->
+                    <template v-if="combosDeTab.length">
                         <h3 class="font-semibold text-lg">Combos</h3>
 
                         <div class="grid grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2 sm:gap-3">
                             <button
-                                v-for="combo in combos"
+                                v-for="combo in combosDeTab"
                                 :key="combo.id"
                                 class="text-left rounded-xl border-2 border-border bg-card text-card-foreground p-4 hover:border-primary/60 transition-colors"
                                 @click="agregarCombo(combo)"

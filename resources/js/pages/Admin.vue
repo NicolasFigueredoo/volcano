@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useApi } from '@/composables/useApi';
 import { onMounted, ref, computed } from 'vue';
-import { Plus, Pencil, Trash2, X, ChevronDown, ChevronUp, ClipboardCopy } from 'lucide-vue-next';
+import { Plus, Pencil, Trash2, X, ChevronDown, ChevronUp, ClipboardCopy, RotateCcw } from 'lucide-vue-next';
 
 const { get, post, put, del, loading } = useApi();
 
@@ -168,7 +168,7 @@ async function cargarTodo() {
         get<any[]>('/api/admin/categorias'),
         get<any[]>('/api/admin/productos'),
         get<any[]>('/api/admin/insumos'),
-        get<any[]>('/api/combos'),
+        get<any[]>('/api/admin/combos'),
         get<any[]>('/api/admin/gastos-fijos'),
         get<any>('/api/admin/bebidas'),
     ]);
@@ -761,9 +761,11 @@ const margenActual = computed(() => {
                                         size="icon"
                                         variant="ghost"
                                         class="h-7 w-7"
+                                        :title="combo.activo ? 'Desactivar' : 'Reactivar'"
                                         @click="toggleActivo('combo', combo.id, !combo.activo)"
                                     >
-                                        <Trash2 class="w-3 h-3" />
+                                        <Trash2 v-if="combo.activo" class="w-3 h-3" />
+                                        <RotateCcw v-else class="w-3 h-3" />
                                     </Button>
                                 </div>
                             </div>
