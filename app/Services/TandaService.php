@@ -203,8 +203,13 @@ class TandaService
             return;
         }
 
-        $real = (float) $tanda->total / $vendido; // por unidad de receta (kg / u.)
+        // Por unidad de receta (kg / u.).
+        self::costearVentas($tanda, (float) $tanda->total / $vendido);
+    }
 
+    /** Reescribe el costo de los pedidos de la tanda con ese costo de carne. */
+    private static function costearVentas(Tanda $tanda, float $real): void
+    {
         $ventas = Venta::with(['detalles.variante.recetas.insumo', 'insumos'])
             ->whereIn('id', $tanda->ventaInsumos()->select('venta_id'))
             ->get();
@@ -243,19 +248,47 @@ class TandaService
             ->each(fn (Caja $caja) => app(\App\Http\Controllers\Api\CajaController::class)->recalcularTotalesSolo($caja));
     }
 
-    /** Deshace un "se terminó" tocado por error. */
+    /**
+     * Deshace un "se terminó" tocado por error: saca el ajuste del sobre,
+     * vuelve los pedidos al costo estimado y recupera lo vendido mientras
+     * estuvo cerrada (esas ventas quedaron sin tanda).
+     */
     public static function reabrir(Tanda $tanda): Tanda
     {
-        $tanda->update([
-            'cerrada_at' => null,
-            'caja_cierre_id' => null,
-            'apartado' => null,
-            'cantidad_vendida' => null,
-        ]);
+        return DB::transaction(function () use ($tanda) {
+            $cerradaAt = $tanda->cerrada_at;
 
-        self::aplicarCosto($tanda->insumo);
+            $tanda->update([
+                'cerrada_at' => null,
+                'caja_cierre_id' => null,
+                'apartado' => null,
+                'cantidad_vendida' => null,
+            ]);
 
-        return $tanda->fresh();
+            // Solo si es la que se está vendiendo (no hay otra más vieja abierta).
+            if ($cerradaAt && self::activa($tanda->insumo_id)?->id === $tanda->id) {
+                VentaInsumo::where('insumo_id', $tanda->insumo_id)
+                    ->whereNull('tanda_id')
+                    ->where('created_at', '>=', $cerradaAt)
+                    ->get()
+                    ->each(function (VentaInsumo $f) use ($tanda) {
+                        // Lo ya separado o repuesto se apartó con otro costo: se deja.
+                        $editable = $f->reposicion_id === null
+                            && ! CajaSeparacion::where('caja_id', $f->caja_id)->exists();
+
+                        $f->update($editable ? [
+                            'tanda_id' => $tanda->id,
+                            'costo_unitario' => $tanda->costo_unitario,
+                            'subtotal' => round((float) $f->cantidad * (float) $tanda->costo_unitario, 2),
+                        ] : ['tanda_id' => $tanda->id]);
+                    });
+            }
+
+            self::aplicarCosto($tanda->insumo);
+            self::costearVentas($tanda->fresh(), (float) $tanda->costo_unitario);
+
+            return $tanda->fresh();
+        });
     }
 
     /** Solo se borra una tanda sin ventas (una carga equivocada). */

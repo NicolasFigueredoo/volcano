@@ -153,6 +153,37 @@ it('el cajero elimina pedidos de la caja abierta y salen del sobre, pero no de u
     test()->actingAs($ctx['admin'])->deleteJson("/api/caja/ventas/{$otra->id}")->assertOk();
 });
 
+it('reabrir una compra terminada por error recupera lo vendido después y saca el ajuste', function () {
+    $ctx = escenarioTanda();
+
+    test()->actingAs($ctx['admin'])->postJson('/api/tandas', [
+        'insumo_id' => $ctx['carne']->id, 'cantidad' => 4, 'total' => 28000, 'porciones_estimadas' => 8,
+    ])->assertCreated();
+
+    venderSanguches($ctx, 2);
+    $tanda = Tanda::firstOrFail();
+    test()->actingAs($ctx['cajero'])->postJson("/api/tandas/{$tanda->id}/cerrar")->assertOk();
+
+    // Se siguió vendiendo con la compra cerrada: esas ventas quedan sin tanda.
+    $this->travel(1)->minutes();
+    venderSanguches($ctx, 3);
+    expect(VentaInsumo::where('insumo_id', $ctx['carne']->id)->whereNull('tanda_id')->count())->toBe(1);
+
+    test()->actingAs($ctx['admin'])->postJson("/api/tandas/{$tanda->id}/reabrir")->assertOk();
+
+    $dia = test()->actingAs($ctx['cajero'])->getJson('/api/separacion/dia')->json();
+
+    expect($dia['tandas_abiertas'][0])
+        ->porciones_vendidas->toBe(5)
+        ->apartado->toEqual(17500);
+
+    // Sin ajuste en el sobre: solo lo apartado por los 5 sanguches.
+    $chinchu = collect($dia['lineas'])->firstWhere('grupo', 'chinchulin');
+    expect($chinchu['monto'])->toEqual(17500)
+        // Los pedidos vuelven al costo estimado (3.500 de carne + 170 de pan).
+        ->and((float) \App\Models\DetalleVenta::first()->costo_snapshot)->toEqual(3670.0);
+});
+
 it('al terminarse pasa los pedidos al costo real y corrige la ganancia de la caja cerrada', function () {
     $ctx = escenarioTanda();
 
