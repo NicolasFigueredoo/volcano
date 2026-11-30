@@ -152,8 +152,84 @@ class TandaService
         }
 
         $porciones = (float) $ultima->cantidad_vendida / self::cantidadPorPorcion($insumoId);
+        $cantidad = (float) $ultima->cantidad + (float) self::absorbidas($ultima)->sum('cantidad');
 
-        return round($porciones / (float) $ultima->cantidad, 3);
+        return round($porciones / $cantidad, 3);
+    }
+
+    /**
+     * Compras terminadas sin ninguna venta propia que vienen justo después de
+     * esta (antes de la próxima que sí vendió). Su carne se vendió como parte
+     * de esta, así que su costo va a los pedidos de esta.
+     *
+     * @return Collection<int, Tanda>
+     */
+    public static function absorbidas(Tanda $tanda): Collection
+    {
+        if ($tanda->abierta || (float) $tanda->cantidad_vendida <= 0) {
+            return collect();
+        }
+
+        $siguientes = Tanda::where('insumo_id', $tanda->insumo_id)
+            ->where(fn ($q) => $q->where('created_at', '>', $tanda->created_at)
+                ->orWhere(fn ($q) => $q->where('created_at', $tanda->created_at)->where('id', '>', $tanda->id)))
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->get();
+
+        $out = collect();
+
+        foreach ($siguientes as $t) {
+            if ($t->abierta || (float) $t->cantidad_vendida > 0) {
+                break;
+            }
+
+            $out->push($t);
+        }
+
+        return $out;
+    }
+
+    /** La compra terminada con ventas que se quedó con el costo de esta (sin ventas). */
+    private static function absorbente(Tanda $tanda): ?Tanda
+    {
+        if ($tanda->abierta || (float) $tanda->cantidad_vendida > 0) {
+            return null;
+        }
+
+        $previas = Tanda::where('insumo_id', $tanda->insumo_id)
+            ->where('id', '!=', $tanda->id)
+            ->where(fn ($q) => $q->where('created_at', '<', $tanda->created_at)
+                ->orWhere(fn ($q) => $q->where('created_at', $tanda->created_at)->where('id', '<', $tanda->id)))
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->get();
+
+        foreach ($previas as $t) {
+            if ($t->abierta) {
+                return null;
+            }
+
+            if ((float) $t->cantidad_vendida > 0) {
+                return $t;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Lo que se carga como costo de carne en los pedidos de la compra: lo
+     * pagado más lo de las compras sin ventas que absorbió; 0 si ella misma
+     * fue absorbida por la anterior.
+     */
+    public static function totalCargado(Tanda $tanda): float
+    {
+        if (self::absorbente($tanda)) {
+            return 0.0;
+        }
+
+        return (float) $tanda->total + (float) self::absorbidas($tanda)->sum('total');
     }
 
     /** Lo que aparta cada unidad de receta para que los sanguches sumen el total. */
@@ -284,12 +360,21 @@ class TandaService
     {
         $vendido = (float) $tanda->cantidad_vendida;
 
-        if ($tanda->abierta || $vendido <= 0) {
+        if ($tanda->abierta) {
+            return;
+        }
+
+        // Terminada sin ventas: su carne se vendió con la compra anterior.
+        if ($vendido <= 0) {
+            if ($previa = self::absorbente($tanda)) {
+                self::recostear($previa);
+            }
+
             return;
         }
 
         // Por unidad de receta (kg / u.).
-        self::costearVentas($tanda, (float) $tanda->total / $vendido);
+        self::costearVentas($tanda, self::totalCargado($tanda) / $vendido);
     }
 
     /** Reescribe el costo de los pedidos de la tanda con ese costo de carne. */
@@ -342,6 +427,7 @@ class TandaService
     {
         return DB::transaction(function () use ($tanda) {
             $cerradaAt = $tanda->cerrada_at;
+            $previa = self::absorbente($tanda);
 
             $tanda->update([
                 'cerrada_at' => null,
@@ -372,6 +458,11 @@ class TandaService
             self::aplicarCosto($tanda->insumo);
             self::costearVentas($tanda->fresh(), (float) $tanda->costo_unitario);
             self::repartir($tanda->insumo_id);
+
+            // La anterior ya no carga con el costo de esta.
+            if ($previa) {
+                self::recostear($previa->fresh());
+            }
 
             return $tanda->fresh();
         });
@@ -473,6 +564,7 @@ class TandaService
             ->keyBy('id');
 
         $out = [];
+        $cargado = $tandas->mapWithKeys(fn (Tanda $t) => [$t->id => $t->abierta ? 0.0 : self::totalCargado($t)])->all();
 
         foreach ($filas->groupBy('tanda_id') as $tandaId => $deTanda) {
             $tanda = $tandas->firstWhere('id', $tandaId);
@@ -506,7 +598,7 @@ class TandaService
                 // Pan y demás: el costo del sanguche menos la carne. Terminada
                 // la compra, la carne del pedido ya está al costo real.
                 $carne = ! $tanda->abierta && (float) $tanda->cantidad_vendida > 0
-                    ? (float) $fila->cantidad * (float) $tanda->total / (float) $tanda->cantidad_vendida
+                    ? (float) $fila->cantidad * $cargado[$tanda->id] / (float) $tanda->cantidad_vendida
                     : (float) $fila->subtotal;
                 $m['otros_insumos'] += max(0, $costoDetalles - $carne);
             }
@@ -533,7 +625,7 @@ class TandaService
             $total = (float) $t->total;
             $porPorcion = self::cantidadPorPorcion($t->insumo_id);
             $apartado = $t->abierta ? $m['apartado'] : (float) $t->apartado;
-            $carne = $t->abierta ? $apartado : $total;
+            $carne = $t->abierta ? $apartado : self::totalCargado($t);
             $ganancia = $m['ventas'] - $carne - $m['otros_insumos'];
             $porciones = $m['porciones'];
 
@@ -563,8 +655,8 @@ class TandaService
                 'ganancia_por_porcion' => $porciones > 0 ? round($ganancia / $porciones, 2) : null,
                 'costo_por_porcion' => $porciones > 0 ? round(($carne + $m['otros_insumos']) / $porciones, 2) : null,
                 'costo_pct' => $m['ventas'] > 0 ? round(($carne + $m['otros_insumos']) / $m['ventas'] * 100, 1) : null,
-                'rendimiento' => ! $t->abierta && (float) $t->cantidad > 0
-                    ? round(((float) $t->cantidad_vendida / $porPorcion) / (float) $t->cantidad, 2)
+                'rendimiento' => ! $t->abierta && (float) $t->cantidad_vendida > 0
+                    ? round(((float) $t->cantidad_vendida / $porPorcion) / ((float) $t->cantidad + (float) self::absorbidas($t)->sum('cantidad')), 2)
                     : null,
             ];
         })->values()->all();

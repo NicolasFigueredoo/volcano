@@ -295,3 +295,32 @@ it('deshace un "se terminó" tocado por error antes de confirmar la separación'
         ->assertJsonCount(0, 'tandas_terminadas')
         ->assertJsonCount(1, 'tandas_abiertas');
 });
+
+it('una compra terminada sin ventas carga su costo en los pedidos de la anterior', function (bool $primeroLaVacia) {
+    $ctx = escenarioTanda();
+
+    test()->actingAs($ctx['admin'])->postJson('/api/tandas', [
+        'insumo_id' => $ctx['carne']->id, 'cantidad' => 1, 'total' => 8000, 'porciones_estimadas' => 4,
+    ])->assertCreated();
+    venderSanguches($ctx, 4);
+
+    $this->travel(1)->minutes();
+    test()->actingAs($ctx['admin'])->postJson('/api/tandas', [
+        'insumo_id' => $ctx['carne']->id, 'cantidad' => 1, 'total' => 12000, 'porciones_estimadas' => 4,
+    ])->assertCreated();
+
+    [$primera, $segunda] = Tanda::orderBy('id')->get();
+    $orden = $primeroLaVacia ? [$segunda, $primera] : [$primera, $segunda];
+
+    foreach ($orden as $t) {
+        test()->actingAs($ctx['admin'])->postJson("/api/tandas/{$t->id}/cerrar")->assertOk();
+    }
+
+    // 1 kg vendido que costó $8.000 + $12.000: 0,25 kg × $20.000 + pan $170.
+    $costos = App\Models\DetalleVenta::pluck('costo_snapshot')->map(fn ($c) => (float) $c)->unique()->values()->all();
+    expect($costos)->toEqual([5170.0]);
+
+    // Si la vacía se reabre, la anterior vuelve a su costo.
+    test()->actingAs($ctx['admin'])->postJson("/api/tandas/{$segunda->id}/reabrir")->assertOk();
+    expect((float) App\Models\DetalleVenta::first()->costo_snapshot)->toEqual(2170.0);
+})->with([false, true]);
