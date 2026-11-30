@@ -4,8 +4,10 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Caja;
+use App\Models\CajaSeparacion;
 use App\Models\Categoria;
 use App\Models\Insumo;
+use App\Models\Tanda;
 use App\Models\User;
 use App\Services\ProveedorService;
 use App\Services\SeparacionService;
@@ -117,6 +119,49 @@ class SeparacionController extends Controller
     }
 
     /**
+     * DELETE /api/separacion/caja/{caja}
+     *
+     * Deshace la separación para volver a hacerla (y, en la caja de hoy,
+     * reabre las carnes marcadas "se terminó" en ella).
+     */
+    public function deshacer(Caja $caja): JsonResponse
+    {
+        if (! $this->puedeOperar(Auth::user(), $caja)) {
+            return response()->json(['message' => 'Solo podés rehacer la separación de la caja actual.'], 403);
+        }
+
+        if (! ProveedorService::deshacerSeparacionCaja($caja)) {
+            return response()->json(['message' => 'Esta caja no estaba separada.'], 422);
+        }
+
+        return response()->json($this->payloadDia($caja));
+    }
+
+    /**
+     * POST /api/separacion/caja/{caja}/tandas/{tanda}/reabrir
+     *
+     * "Se terminó" tocado por error mientras se separa la caja de hoy.
+     */
+    public function reabrirTanda(Caja $caja, Tanda $tanda): JsonResponse
+    {
+        if (! $this->puedeOperar(Auth::user(), $caja)) {
+            return response()->json(['message' => 'Solo podés operar la caja actual.'], 403);
+        }
+
+        if ($tanda->abierta || (int) $tanda->caja_cierre_id !== (int) $caja->id) {
+            return response()->json(['message' => 'Esa compra no se terminó en esta caja.'], 422);
+        }
+
+        if (CajaSeparacion::where('caja_id', $caja->id)->exists()) {
+            return response()->json(['message' => 'La caja ya está separada: primero rehacé la separación.'], 422);
+        }
+
+        TandaService::reabrir($tanda);
+
+        return response()->json($this->payloadDia($caja));
+    }
+
+    /**
      * El admin opera cualquier caja; el cajero solo la de hoy (la abierta o,
      * si no hay, la última, que es la que acaba de cerrar).
      */
@@ -137,6 +182,10 @@ class SeparacionController extends Controller
             'separacion' => SeparacionService::separacionDeCaja($caja),
             // Al separar la caja de hoy se pregunta si cada carne sigue o se terminó.
             'tandas_abiertas' => $esHoy ? TandaService::abiertas() : [],
+            // Las que se marcaron "se terminó" en esta caja (para deshacerlo).
+            'tandas_terminadas' => $esHoy
+                ? TandaService::presentar(Tanda::where('caja_cierre_id', $caja->id)->orderBy('cerrada_at')->get())
+                : [],
         ]);
     }
 

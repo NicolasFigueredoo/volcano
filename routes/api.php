@@ -106,6 +106,8 @@ Route::middleware(['web', 'auth'])->group(function () {
     Route::prefix('separacion')->group(function () {
         Route::get('dia', [SeparacionController::class, 'dia']);
         Route::post('caja/{caja}/confirmar', [SeparacionController::class, 'confirmar']);
+        Route::delete('caja/{caja}', [SeparacionController::class, 'deshacer']);
+        Route::post('caja/{caja}/tandas/{tanda}/reabrir', [SeparacionController::class, 'reabrirTanda']);
 
         Route::middleware('es_admin')->group(function () {
             Route::get('/', [SeparacionController::class, 'index']);

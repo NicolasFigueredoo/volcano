@@ -209,3 +209,89 @@ it('al terminarse pasa los pedidos al costo real y corrige la ganancia de la caj
     // El sobre no cambia: 21.000 apartados + 7.000 de ajuste.
     expect((float) VentaInsumo::where('insumo_id', $ctx['carne']->id)->sum('subtotal'))->toEqual(21000.0);
 });
+
+it('con dos compras, al llegar a los sanguches estimados sigue vendiendo de la siguiente', function () {
+    $ctx = escenarioTanda();
+
+    test()->actingAs($ctx['admin'])->postJson('/api/tandas', [
+        'insumo_id' => $ctx['carne']->id, 'cantidad' => 1, 'total' => 8000, 'porciones_estimadas' => 4,
+    ])->assertCreated();
+    $this->travel(1)->minutes();
+    test()->actingAs($ctx['admin'])->postJson('/api/tandas', [
+        'insumo_id' => $ctx['carne']->id, 'cantidad' => 1, 'total' => 12000, 'porciones_estimadas' => 4,
+    ])->assertCreated();
+
+    [$primera, $segunda] = Tanda::orderBy('id')->get();
+
+    venderSanguches($ctx, 3);
+    venderSanguches($ctx, 1); // llena la primera
+    venderSanguches($ctx, 2); // ya va a la segunda
+
+    expect((float) VentaInsumo::where('tanda_id', $primera->id)->sum('cantidad'))->toEqual(1.0)
+        ->and((float) VentaInsumo::where('tanda_id', $segunda->id)->sum('cantidad'))->toEqual(0.5)
+        ->and((float) VentaInsumo::where('tanda_id', $segunda->id)->sum('subtotal'))->toEqual(6000.0);
+});
+
+it('al cargar la segunda compra pasa a ella lo vendido de más en la primera', function () {
+    $ctx = escenarioTanda();
+
+    test()->actingAs($ctx['admin'])->postJson('/api/tandas', [
+        'insumo_id' => $ctx['carne']->id, 'cantidad' => 1, 'total' => 8000, 'porciones_estimadas' => 4,
+    ])->assertCreated();
+
+    venderSanguches($ctx, 4);
+    venderSanguches($ctx, 2); // de más: la primera ya llegó a lo estimado
+
+    $this->travel(1)->minutes();
+    test()->actingAs($ctx['admin'])->postJson('/api/tandas', [
+        'insumo_id' => $ctx['carne']->id, 'cantidad' => 1, 'total' => 12000, 'porciones_estimadas' => 4,
+    ])->assertCreated();
+
+    $segunda = Tanda::orderByDesc('id')->first();
+
+    expect((float) VentaInsumo::where('tanda_id', $segunda->id)->sum('cantidad'))->toEqual(0.5);
+});
+
+it('rehacer la separación borra lo separado y reabre la carne marcada "se terminó"', function () {
+    $ctx = escenarioTanda();
+
+    test()->actingAs($ctx['admin'])->postJson('/api/tandas', [
+        'insumo_id' => $ctx['carne']->id, 'cantidad' => 1, 'total' => 8000, 'porciones_estimadas' => 4,
+    ])->assertCreated();
+    venderSanguches($ctx, 2);
+
+    $tanda = Tanda::first();
+    test()->actingAs($ctx['cajero'])->postJson("/api/tandas/{$tanda->id}/cerrar")->assertOk();
+
+    $dia = test()->actingAs($ctx['cajero'])->getJson('/api/separacion/dia')->assertOk()->json();
+    expect($dia['tandas_terminadas'])->toHaveCount(1);
+
+    test()->actingAs($ctx['cajero'])->postJson("/api/separacion/caja/{$dia['caja']['id']}/confirmar", [
+        'lineas' => collect($dia['lineas'])->map(fn ($l) => ['negocio' => $l['negocio'] ?? null, 'grupo' => $l['grupo'] ?? null, 'label' => $l['label'], 'monto' => $l['monto']])->all(),
+    ])->assertCreated();
+
+    test()->actingAs($ctx['cajero'])->deleteJson("/api/separacion/caja/{$dia['caja']['id']}")
+        ->assertOk()
+        ->assertJsonPath('separacion', null)
+        ->assertJsonCount(1, 'tandas_abiertas');
+
+    expect($tanda->fresh()->abierta)->toBeTrue();
+});
+
+it('deshace un "se terminó" tocado por error antes de confirmar la separación', function () {
+    $ctx = escenarioTanda();
+
+    test()->actingAs($ctx['admin'])->postJson('/api/tandas', [
+        'insumo_id' => $ctx['carne']->id, 'cantidad' => 1, 'total' => 8000, 'porciones_estimadas' => 4,
+    ])->assertCreated();
+    venderSanguches($ctx, 2);
+
+    $tanda = Tanda::first();
+    test()->actingAs($ctx['cajero'])->postJson("/api/tandas/{$tanda->id}/cerrar")->assertOk();
+
+    $cajaId = Caja::first()->id;
+    test()->actingAs($ctx['cajero'])->postJson("/api/separacion/caja/{$cajaId}/tandas/{$tanda->id}/reabrir")
+        ->assertOk()
+        ->assertJsonCount(0, 'tandas_terminadas')
+        ->assertJsonCount(1, 'tandas_abiertas');
+});

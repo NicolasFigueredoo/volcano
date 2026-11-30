@@ -9,6 +9,7 @@ use App\Models\MovimientoStock;
 use App\Models\Proveedor;
 use App\Models\ProveedorMovimiento;
 use App\Models\Receta;
+use App\Models\Tanda;
 use App\Models\Variante;
 use App\Models\VentaInsumo;
 use Illuminate\Support\Facades\DB;
@@ -321,6 +322,36 @@ class ProveedorService
             }
 
             return $separacion;
+        });
+    }
+
+    /**
+     * Deshace la separación de una caja para volver a hacerla: borra el
+     * registro y la plata que había sumado a cada proveedor. Si es la caja de
+     * hoy, las carnes de parrilla marcadas "se terminó" en ella vuelven a
+     * quedar abiertas (así se puede contestar de nuevo si quedaba carne).
+     */
+    public static function deshacerSeparacionCaja(Caja $caja): bool
+    {
+        return DB::transaction(function () use ($caja) {
+            $separacion = CajaSeparacion::where('caja_id', $caja->id)->lockForUpdate()->first();
+
+            if (! $separacion) {
+                return false;
+            }
+
+            ProveedorMovimiento::where('caja_id', $caja->id)->where('tipo', 'separacion')->delete();
+            $separacion->delete();
+
+            if (SeparacionService::cajaDeHoy()?->id === $caja->id) {
+                Tanda::where('caja_cierre_id', $caja->id)
+                    ->orderBy('cerrada_at')
+                    ->orderBy('id')
+                    ->get()
+                    ->each(fn (Tanda $t) => TandaService::reabrir($t));
+            }
+
+            return true;
         });
     }
 }

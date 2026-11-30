@@ -30,14 +30,94 @@ use Illuminate\Support\Facades\DB;
  */
 class TandaService
 {
-    /** Tanda abierta más vieja del insumo: la que se está vendiendo. */
+    /**
+     * La tanda que se está vendiendo: la abierta más vieja que todavía no
+     * llegó a los sanguches estimados. Si todas llegaron, la última (con una
+     * sola compra cargada se sigue vendiendo de esa aunque rinda más).
+     */
     public static function activa(int $insumoId): ?Tanda
+    {
+        $abiertas = self::abiertasDe($insumoId);
+
+        if ($abiertas->count() <= 1) {
+            return $abiertas->first();
+        }
+
+        $vendido = VentaInsumo::whereIn('tanda_id', $abiertas->pluck('id'))
+            ->selectRaw('tanda_id, SUM(cantidad) as cantidad')
+            ->groupBy('tanda_id')
+            ->pluck('cantidad', 'tanda_id');
+
+        $porPorcion = self::cantidadPorPorcion($insumoId);
+
+        return $abiertas->first(fn (Tanda $t) => (float) ($vendido[$t->id] ?? 0) < self::capacidad($t, $porPorcion))
+            ?? $abiertas->last();
+    }
+
+    /** @return Collection<int, Tanda> abiertas del insumo, de la más vieja a la más nueva */
+    private static function abiertasDe(int $insumoId): Collection
     {
         return Tanda::abiertas()
             ->where('insumo_id', $insumoId)
             ->orderBy('created_at')
             ->orderBy('id')
-            ->first();
+            ->get();
+    }
+
+    /** Cantidad de receta que cubren los sanguches estimados de la tanda. */
+    private static function capacidad(Tanda $tanda, float $porPorcion): float
+    {
+        return (int) $tanda->porciones_estimadas * $porPorcion - 0.0001;
+    }
+
+    /**
+     * Reparte entre las compras abiertas lo vendido que todavía se puede
+     * mover (cajas sin separar): en orden, cada compra se llena hasta sus
+     * sanguches estimados y lo que sobra pasa a la siguiente. Así, con dos
+     * compras cargadas, la segunda empieza a vender cuando la primera llega
+     * a lo estimado.
+     */
+    public static function repartir(int $insumoId): void
+    {
+        $abiertas = self::abiertasDe($insumoId);
+
+        if ($abiertas->count() <= 1) {
+            return;
+        }
+
+        $porPorcion = self::cantidadPorPorcion($insumoId);
+        $editables = VentaInsumo::whereIn('tanda_id', $abiertas->pluck('id'))
+            ->whereNull('reposicion_id')
+            ->whereNotIn('caja_id', CajaSeparacion::select('caja_id'))
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->get();
+
+        // Lo que ya no se mueve (cajas separadas) ocupa lugar en su compra.
+        $usado = VentaInsumo::whereIn('tanda_id', $abiertas->pluck('id'))
+            ->whereNotIn('id', $editables->pluck('id'))
+            ->selectRaw('tanda_id, SUM(cantidad) as cantidad')
+            ->groupBy('tanda_id')
+            ->pluck('cantidad', 'tanda_id')
+            ->map(fn ($c) => (float) $c)
+            ->all();
+
+        foreach ($editables as $fila) {
+            $tanda = $abiertas->first(fn (Tanda $t) => ($usado[$t->id] ?? 0) < self::capacidad($t, $porPorcion))
+                ?? $abiertas->last();
+
+            $usado[$tanda->id] = ($usado[$tanda->id] ?? 0) + (float) $fila->cantidad;
+
+            if ($fila->tanda_id !== $tanda->id || (float) $fila->costo_unitario !== (float) $tanda->costo_unitario) {
+                $fila->update([
+                    'tanda_id' => $tanda->id,
+                    'costo_unitario' => $tanda->costo_unitario,
+                    'subtotal' => round((float) $fila->cantidad * (float) $tanda->costo_unitario, 2),
+                ]);
+            }
+        }
+
+        self::aplicarCosto(Insumo::findOrFail($insumoId));
     }
 
     /**
@@ -132,6 +212,7 @@ class TandaService
             }
 
             self::aplicarCosto($insumo);
+            self::repartir($insumo->id);
 
             return $tanda->fresh();
         });
@@ -163,6 +244,10 @@ class TandaService
 
             self::aplicarCosto($tanda->insumo);
             self::recostear($tanda->fresh());
+
+            if ($tanda->abierta) {
+                self::repartir($tanda->insumo_id);
+            }
 
             return $tanda->fresh();
         });
@@ -266,7 +351,7 @@ class TandaService
             ]);
 
             // Solo si es la que se está vendiendo (no hay otra más vieja abierta).
-            if ($cerradaAt && self::activa($tanda->insumo_id)?->id === $tanda->id) {
+            if ($cerradaAt && self::abiertasDe($tanda->insumo_id)->first()?->id === $tanda->id) {
                 VentaInsumo::where('insumo_id', $tanda->insumo_id)
                     ->whereNull('tanda_id')
                     ->where('created_at', '>=', $cerradaAt)
@@ -286,6 +371,7 @@ class TandaService
 
             self::aplicarCosto($tanda->insumo);
             self::costearVentas($tanda->fresh(), (float) $tanda->costo_unitario);
+            self::repartir($tanda->insumo_id);
 
             return $tanda->fresh();
         });

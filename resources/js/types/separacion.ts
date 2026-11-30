@@ -57,6 +57,7 @@ export interface ResumenDia {
     lineas?: LineaSeparacion[];
     separacion?: SeparacionCaja | null;
     tandas_abiertas?: Tanda[];
+    tandas_terminadas?: Tanda[];
 }
 
 export interface InsumoProveedor {

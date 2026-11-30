@@ -2,7 +2,7 @@
 import { Button } from '@/components/ui/button';
 import { useApi } from '@/composables/useApi';
 import { fmtPesos as fmt, fmtUnidades, NOMBRES_NEGOCIO, type ResumenDia } from '@/types/separacion';
-import { Check, Flame, PiggyBank, X } from 'lucide-vue-next';
+import { Check, Flame, PiggyBank, RotateCcw, X } from 'lucide-vue-next';
 import { computed, onMounted, ref } from 'vue';
 
 // Modal "Separar insumos" de una caja: lista lo que hay que apartar por
@@ -12,7 +12,7 @@ import { computed, onMounted, ref } from 'vue';
 const props = defineProps<{ cajaId?: number | null }>();
 const emit = defineEmits<{ close: []; confirmada: [] }>();
 
-const { get, post, loading, error } = useApi();
+const { get, post, del, loading, error } = useApi();
 
 const dia = ref<ResumenDia | null>(null);
 const filas = ref<{ key: string; incluir: boolean; monto: number }[]>([]);
@@ -72,10 +72,36 @@ async function terminarTanda(id: number) {
     if (!(await post(`/api/tandas/${id}/cerrar`, {}))) return;
 
     // Se vuelve a pedir el día: la línea de esa carne ya trae el ajuste.
+    await recargar();
+}
+
+async function recargar() {
     const nuevo = await get<ResumenDia>(url());
     if (nuevo) {
         dia.value = nuevo;
         cargarFilas();
+    }
+}
+
+// "Se terminó" tocado por error: la carne vuelve a quedar abierta.
+async function deshacerTerminada(id: number) {
+    if (!dia.value) return;
+    if (!(await post(`/api/separacion/caja/${dia.value.caja.id}/tandas/${id}/reabrir`, {}))) return;
+    siguen.value = siguen.value.filter((x) => x !== id);
+    await recargar();
+}
+
+// Borra la separación ya hecha para volver a hacerla.
+async function rehacer() {
+    if (!dia.value) return;
+    if (!confirm('¿Rehacer la separación? Se borra lo separado de esta caja y las carnes que marcaste "se terminó" hoy vuelven a quedar abiertas.')) return;
+
+    const res = await del<ResumenDia>(`/api/separacion/caja/${dia.value.caja.id}`);
+    if (res) {
+        dia.value = res;
+        siguen.value = [];
+        cargarFilas();
+        emit('confirmada');
     }
 }
 
@@ -148,6 +174,11 @@ async function confirmar() {
                         <span>Total separado</span>
                         <span class="tabular-nums">{{ fmt(dia.separacion.total) }}</span>
                     </div>
+                    <div class="flex justify-end gap-2">
+                        <Button variant="outline" size="sm" :disabled="loading" @click="rehacer">
+                            <RotateCcw class="mr-1 h-4 w-4" /> Rehacer separación
+                        </Button>
+                    </div>
                 </template>
 
                 <!-- Para separar -->
@@ -161,7 +192,7 @@ async function confirmar() {
                     </p>
 
                     <div
-                        v-if="(dia.tandas_abiertas ?? []).length"
+                        v-if="(dia.tandas_abiertas ?? []).length || (dia.tandas_terminadas ?? []).length"
                         class="flex flex-col gap-2 rounded-lg border border-orange-500/40 bg-orange-500/5 p-3"
                     >
                         <p class="flex items-center gap-1.5 text-sm font-semibold">
@@ -179,6 +210,19 @@ async function confirmar() {
                                 <Button variant="outline" size="sm" @click="siguen.push(t.id)">Sigue</Button>
                                 <Button size="sm" variant="destructive" :disabled="loading" @click="terminarTanda(t.id)">Se terminó</Button>
                             </div>
+                        </div>
+                        <div
+                            v-for="t in dia.tandas_terminadas ?? []"
+                            :key="`fin-${t.id}`"
+                            class="flex flex-wrap items-center gap-2 rounded border border-dashed bg-background p-2 opacity-80"
+                        >
+                            <div class="min-w-0 flex-1">
+                                <p class="text-sm font-medium">{{ t.insumo }} <span class="text-xs font-normal text-muted-foreground">· se terminó</span></p>
+                                <p class="text-xs text-muted-foreground">{{ t.porciones_vendidas }} de ~{{ t.porciones_estimadas }} vendidos</p>
+                            </div>
+                            <Button variant="outline" size="sm" :disabled="loading" @click="deshacerTerminada(t.id)">
+                                <RotateCcw class="mr-1 h-4 w-4" /> Deshacer
+                            </Button>
                         </div>
                     </div>
 
