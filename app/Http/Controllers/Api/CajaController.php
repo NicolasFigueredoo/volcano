@@ -630,7 +630,8 @@ class CajaController extends Controller
      *   "items": [
      *     { "variante_id": 3, "cantidad": 2 },
      *     { "variante_id": 7, "cantidad": 1 }
-     *   ]
+     *   ],
+     *   "pagos": [ { "metodo": "efectivo", "monto": 5000 } ]   // opcional
      * }
      */
     public function editarVenta(Request $request, Venta $venta): JsonResponse
@@ -650,9 +651,25 @@ class CajaController extends Controller
             'items' => 'required|array|min:1',
             'items.*.variante_id' => 'required|integer|exists:variantes,id',
             'items.*.cantidad' => 'required|integer|min:1',
+            // Si viene, reemplaza cómo se cobró el pedido (efectivo / transferencia).
+            'pagos' => 'sometimes|array',
+            'pagos.*.metodo' => 'required|in:efectivo,transferencia',
+            'pagos.*.monto' => 'required|numeric|min:0',
         ]);
 
         \DB::transaction(function () use ($venta, $data) {
+            if (array_key_exists('pagos', $data)) {
+                $venta->pagos()->delete();
+
+                foreach ($data['pagos'] as $pago) {
+                    if ($pago['monto'] > 0) {
+                        $venta->pagos()->create(['metodo' => $pago['metodo'], 'monto' => $pago['monto']]);
+                    }
+                }
+
+                $venta->metodo_pago = Venta::metodoPagoResumen($data['pagos']);
+            }
+
             $venta->detalles()->delete();
 
             $subtotal = 0;

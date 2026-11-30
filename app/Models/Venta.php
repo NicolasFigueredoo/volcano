@@ -55,7 +55,7 @@ class Venta extends Model
     }
 
     /** Metodo de pago resumido a guardar en la venta. */
-    private static function metodoPagoResumen(array $pagos): string
+    public static function metodoPagoResumen(array $pagos): string
     {
         $pagos = array_values(array_filter($pagos, fn ($p) => ($p['monto'] ?? 0) > 0));
 

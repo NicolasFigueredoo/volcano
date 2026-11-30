@@ -5,7 +5,7 @@ import SepararInsumos from '@/components/SepararInsumos.vue';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useApi } from '@/composables/useApi';
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { Download, Eye, Lock, Minus, Pencil, PiggyBank, Plus, RefreshCw, Trash2, Unlock, X } from 'lucide-vue-next';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -34,6 +34,7 @@ interface Venta {
     tipo_precio?: 'cliente' | 'costo' | 'regalo';
     numero_orden: number;
     total: number;
+    descuento?: number;
     detalles: Detalle[];
     pagos: Pago[];
     user?: { id: number; name: string } | null;
@@ -169,6 +170,10 @@ const editandoVenta = ref<Venta | null>(null);
 const formVentaNotas = ref('');
 const formVentaItems = ref<{ variante_id: number; nombre: string; cantidad: number; precio: number }[]>([]);
 const menuParaAgregar = ref<number | ''>('');
+const formVentaEfectivo = ref(0);
+const formVentaTransferencia = ref(0);
+// Si el pedido se cobró todo por un solo medio, al cambiar ítems el monto lo sigue.
+const formVentaMedioUnico = ref<'efectivo' | 'transferencia' | null>(null);
 
 // Nuevo pedido en una caja puntual (abierta o cerrada)
 const agregandoVentaA = ref<Caja | null>(null);
@@ -190,8 +195,28 @@ const ventasOrdenadas = computed(() =>
 );
 
 const formVentaTotal = computed(() =>
-    formVentaItems.value.reduce((acc, i) => acc + i.precio * i.cantidad, 0)
+    formVentaItems.value.reduce((acc, i) => acc + i.precio * i.cantidad, 0) - Number(editandoVenta.value?.descuento ?? 0)
 );
+
+const formVentaDiferencia = computed(() =>
+    Math.round(Number(formVentaEfectivo.value || 0) + Number(formVentaTransferencia.value || 0) - formVentaTotal.value)
+);
+
+watch(formVentaTotal, (total) => {
+    if (formVentaMedioUnico.value === 'efectivo') formVentaEfectivo.value = total;
+    if (formVentaMedioUnico.value === 'transferencia') formVentaTransferencia.value = total;
+});
+
+function cobrarTodoCon(medio: 'efectivo' | 'transferencia') {
+    formVentaMedioUnico.value = medio;
+    formVentaEfectivo.value = medio === 'efectivo' ? formVentaTotal.value : 0;
+    formVentaTransferencia.value = medio === 'transferencia' ? formVentaTotal.value : 0;
+}
+
+// Tocar un monto a mano corta el "sigue al total".
+function editarMontoPago() {
+    formVentaMedioUnico.value = null;
+}
 
 const formNuevaVentaTotal = computed(() =>
     formNuevaVentaItems.value.reduce((acc, i) => acc + i.precio * i.cantidad, 0)
@@ -387,6 +412,14 @@ function abrirEdicionVenta(venta: Venta) {
         precio: d.precio_snapshot,
     }));
     menuParaAgregar.value = '';
+
+    formVentaEfectivo.value = pagoDe(venta, 'efectivo');
+    formVentaTransferencia.value = pagoDe(venta, 'transferencia');
+    const total = Math.round(Number(venta.total));
+    formVentaMedioUnico.value =
+        Math.round(formVentaEfectivo.value) === total && formVentaTransferencia.value === 0 ? 'efectivo'
+        : Math.round(formVentaTransferencia.value) === total && formVentaEfectivo.value === 0 ? 'transferencia'
+        : null;
 }
 
 function cerrarEdicionVenta() {
@@ -423,9 +456,20 @@ async function guardarEdicionVenta() {
         return;
     }
 
+    if (formVentaDiferencia.value !== 0 && editandoVenta.value.tipo_precio !== 'regalo') {
+        const msg = formVentaDiferencia.value < 0
+            ? `Lo cobrado es ${fmt(-formVentaDiferencia.value)} menos que el total.`
+            : `Lo cobrado es ${fmt(formVentaDiferencia.value)} más que el total.`;
+        if (!confirm(`${msg} ¿Guardar igual?`)) return;
+    }
+
     await put(`/api/caja/ventas/${editandoVenta.value.id}`, {
         notas: formVentaNotas.value,
         items: formVentaItems.value.map(i => ({ variante_id: i.variante_id, cantidad: i.cantidad })),
+        pagos: [
+            { metodo: 'efectivo', monto: Number(formVentaEfectivo.value || 0) },
+            { metodo: 'transferencia', monto: Number(formVentaTransferencia.value || 0) },
+        ],
     });
 
     editandoVenta.value = null;
@@ -1258,6 +1302,43 @@ onMounted(cargar);
                         <div class="flex items-center justify-between border-t pt-3">
                             <span class="text-sm text-muted-foreground">Total estimado</span>
                             <span class="text-lg font-semibold">{{ fmt(formVentaTotal) }}</span>
+                        </div>
+
+                        <div class="flex flex-col gap-2 border-t pt-3">
+                            <div class="flex items-center justify-between gap-2">
+                                <label class="text-xs text-muted-foreground">Cómo se cobró</label>
+                                <div class="flex gap-1">
+                                    <button
+                                        type="button"
+                                        class="text-xs px-2 py-1 rounded border hover:bg-muted"
+                                        :class="formVentaMedioUnico === 'efectivo' ? 'bg-muted font-semibold' : ''"
+                                        @click="cobrarTodoCon('efectivo')"
+                                    >
+                                        Todo efectivo
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="text-xs px-2 py-1 rounded border hover:bg-muted"
+                                        :class="formVentaMedioUnico === 'transferencia' ? 'bg-muted font-semibold' : ''"
+                                        @click="cobrarTodoCon('transferencia')"
+                                    >
+                                        Todo transferencia
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-2 gap-3">
+                                <div class="flex flex-col gap-1">
+                                    <label class="text-xs text-muted-foreground">Efectivo</label>
+                                    <input type="number" min="0" v-model.number="formVentaEfectivo" @input="editarMontoPago" class="border rounded px-3 py-1.5 text-sm bg-background" />
+                                </div>
+                                <div class="flex flex-col gap-1">
+                                    <label class="text-xs text-muted-foreground">Transferencia</label>
+                                    <input type="number" min="0" v-model.number="formVentaTransferencia" @input="editarMontoPago" class="border rounded px-3 py-1.5 text-sm bg-background" />
+                                </div>
+                            </div>
+                            <p v-if="formVentaDiferencia !== 0 && editandoVenta.tipo_precio !== 'regalo'" class="text-xs" :class="formVentaDiferencia < 0 ? 'text-destructive' : 'text-amber-600'">
+                                {{ formVentaDiferencia < 0 ? 'Falta cobrar ' + fmt(-formVentaDiferencia) : 'Sobra ' + fmt(formVentaDiferencia) }}
+                            </p>
                         </div>
 
                         <div class="flex justify-between gap-2 mt-2">
